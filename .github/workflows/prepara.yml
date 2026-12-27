@@ -36,9 +36,11 @@ jobs:
         run: |
           failed=0
           for group in pluja ratxes temperatura llamps boira; do
-            cp surt/ultima.json abans.json 2>/dev/null || true
+            rm -rf abans && mkdir abans && cp surt/*.json abans/ 2>/dev/null || true
             python prepara.py surt "$group" || { failed=1; continue; }
-            cmp -s surt/ultima.json abans.json && continue
+            # El Resum per comarques, quan ja hi són totes les variables. Si falla, els mapes es publiquen igualment.
+            python resum.py surt || failed=1
+            cmp -s surt/ultima.json abans/ultima.json && cmp -s surt/resum.json abans/resum.json && continue
             rm -rf surt/.git
             git -C surt init -q -b dades
             git -C surt config user.name "github-actions[bot]"
