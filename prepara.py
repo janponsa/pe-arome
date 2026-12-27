@@ -14,7 +14,7 @@ MEMBERS, STEPS = 25, list(range(3, 52, 3))
 SOUTH, NORTH, WEST, EAST, STEP = 40.3, 43.1, 0.0, 3.5, 0.025
 NY, NX = 113, 141
 KEY = os.environ.get('PE_AROME_CLAU', '').strip()
-LIMIT = time.time() + 25 * 60
+LIMIT = time.time() + 45 * 60
 refused = [0]
 
 
