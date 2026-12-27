@@ -17,7 +17,7 @@ concurrency:
 jobs:
   prepara:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,23 +28,28 @@ jobs:
         run: |
           git fetch --depth 1 origin dades && git worktree add --detach surt FETCH_HEAD || mkdir surt
           rm -f surt/.git
-      - name: Baixar i preparar
+      - name: Baixar, preparar i desar a la branca «dades»
+        # Un grup de variables darrere l'altre; cada un es publica així que està. Sempre amb un sol desat, perquè el repositori no s'engreixi.
         env:
           PE_AROME_CLAU: ${{ secrets.PE_AROME_CLAU }}
-        run: python prepara.py surt
-      - name: Desar-ho a la branca «dades»
-        # Sempre amb un sol desat, perquè el repositori no s'engreixi.
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cd surt
-          new=$(python -c "import json;print(json.load(open('ultima.json'))['run'])")
-          old=$(git -C .. show FETCH_HEAD:ultima.json 2>/dev/null | python -c "import json,sys;print(json.load(sys.stdin)['run'])" || true)
-          [ "$new" = "$old" ] && exit 0
-          git init -q -b dades
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add . && git commit -qm "PE-AROME $new"
-          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" dades
+          failed=0
+          for group in pluja temperatura llamps boira ratxes; do
+            cp surt/ultima.json abans.json 2>/dev/null || true
+            python prepara.py surt "$group" || { failed=1; continue; }
+            cmp -s surt/ultima.json abans.json && continue
+            rm -rf surt/.git
+            git -C surt init -q -b dades
+            git -C surt config user.name "github-actions[bot]"
+            git -C surt config user.email "github-actions[bot]@users.noreply.github.com"
+            git -C surt add .
+            git -C surt commit -qm "PE-AROME: $group"
+            git -C surt push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" dades
+          done
+          exit $failed
       - name: Que GitHub no aturi l'horari per falta de moviment
+        if: always()
         run: gh workflow enable prepara.yml
         env:
           GH_TOKEN: ${{ github.token }}
