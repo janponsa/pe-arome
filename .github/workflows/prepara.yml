@@ -1,0 +1,51 @@
+name: Prepara el PE-AROME
+
+# Cada mitja hora mira si hi ha una passada nova (n'hi ha quatre al dia). Si no, acaba de seguida.
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: pe-arome
+  cancel-in-progress: false
+
+jobs:
+  prepara:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install --quiet eccodes==2.48.0 eccodeslib==2.48.0.26 numpy
+      - name: Recuperar el que ja tenim
+        run: |
+          git fetch --depth 1 origin dades && git worktree add --detach surt FETCH_HEAD || mkdir surt
+          rm -f surt/.git
+      - name: Baixar i preparar
+        env:
+          PE_AROME_CLAU: ${{ secrets.PE_AROME_CLAU }}
+        run: python prepara.py surt
+      - name: Desar-ho a la branca «dades»
+        # Sempre amb un sol desat, perquè el repositori no s'engreixi.
+        run: |
+          cd surt
+          new=$(python -c "import json;print(json.load(open('ultima.json'))['run'])")
+          old=$(git -C .. show FETCH_HEAD:ultima.json 2>/dev/null | python -c "import json,sys;print(json.load(sys.stdin)['run'])" || true)
+          [ "$new" = "$old" ] && exit 0
+          git init -q -b dades
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add . && git commit -qm "PE-AROME $new"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" dades
+      - name: Que GitHub no aturi l'horari per falta de moviment
+        run: gh workflow enable prepara.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
