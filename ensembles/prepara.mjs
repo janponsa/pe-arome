@@ -63,7 +63,7 @@ const EPS = {
   urls: (run, step, end) => BASES.map(base => `${base}/${dayOf(run)}/${two(hourOf(run))}z/ifs/0p25/enfo/${dayOf(run)}${two(hourOf(run))}0000-${step}h-enfo-ef.${end}`),
   async fields(run, step, name, grid) {
     const list = await once(`${run}-${step}`, async () => (await get(this.urls(run, step, 'index'))).trim().split('\n').map(line => JSON.parse(line)));
-    const [param, level] = name.split('@'), rows = this.members.map(number => list.find(one => one.type === 'pf' && +one.number === number && one.param === param && (!level || one.levelist === level)));
+    const [params, level] = name.split('@'), names = params.split('|'), rows = this.members.map(number => list.find(one => one.type === 'pf' && +one.number === number && names.includes(one.param) && (!level || one.levelist === level)));
     if (rows.some(row => !row)) throw new Error(`Falta ${name} a +${step} h`);
     return pool(rows, 10, async row => crop(await get(this.urls(run, step, 'grib2'), row._offset, row._length), grid));
   },
@@ -93,7 +93,8 @@ const RECIPES = {
     const span = late ? 6 : 3, every = hours => hours.filter(hour => hour % span === 0).map(hour => from + hour);
     return ({
       pcp: () => total('tp'), neu: () => total('sf'),
-      ratxa: async () => change(join(await all(every([3, 6, 9, 12, 15, 18, 21, 24]), step => ask(step, late ? '10fg' : '10fg3')), high), value => value * 3.6),
+      // Fins a +90 h l'ECMWF només dona la ratxa de l'última hora de cada tres («10fg»); després, la de totes (la pàgina n'avisa).
+      ratxa: async () => change(join(await all(every([3, 6, 9, 12, 15, 18, 21, 24]), step => ask(step, '10fg3|10fg')), high), value => value * 3.6),
       tmax: async () => change(join(await all(every([12, 15, 18]), step => ask(step, 'mx2t' + span)), high), value => value - KELVIN),
       tmin: async () => change(join(await all(every([3, 6, 9, 12]), step => ask(step, 'mn2t' + span)), low), value => value - KELVIN),
       z500: async () => change(await ask(from + 12, 'gh@500'), value => value / 10), pressio: async () => change(await ask(from + 12, 'msl'), value => value / 100), t850: async () => change(await ask(from + 12, 't@850'), value => value - KELVIN),
