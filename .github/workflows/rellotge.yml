@@ -1,0 +1,48 @@
+name: Rellotge
+
+# GitHub se salta sovint els horaris (de vegades passen 10 hores). Per això aquest es torna a engegar ell mateix:
+# l'entorn «rellotge» el fa esperar 15 minuts sense gastar cap màquina, mira si ja toca una passada nova i, si toca, engega la baixada.
+# L'horari només serveix per tornar-lo a posar en marxa si mai s'atura.
+on:
+  schedule:
+    - cron: '12,42 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+concurrency:
+  group: rellotge
+  cancel-in-progress: false
+
+jobs:
+  mira:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: rellotge
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Engegar les baixades que toquin
+        run: |
+          raw="https://raw.githubusercontent.com/$GITHUB_REPOSITORY"
+          # toca BRANCA FILTRE HORES: cert si la passada més antiga que tenim ja fa HORES que va sortir, o si no se sap.
+          toca() {
+            run=$(curl -sf --max-time 30 "$raw/$1/ultima.json" | jq -r "$2") || return 0
+            [[ $run =~ ^[0-9]{10}$ ]] || return 0
+            old=$(( ($(date +%s) - $(date -ud "${run:0:8} ${run:8:2}:00" +%s)) / 60 ))
+            echo "$1: tenim $run, de fa $old minuts"
+            [ "$old" -ge $(( $3 * 60 )) ]
+          }
+          # PE-AROME: una passada cada 6 hores, que surt unes 4 hores després. EPS i GEFS: cada 12, a partir de les 5.
+          if toca dades '[.files[][0:10]] | min' 9; then gh workflow run prepara.yml; fi
+          if toca ensembles '[.[][].run] | min' 17; then gh workflow run ensembles.yml; fi
+      - name: Tornar-se a engegar
+        if: always()
+        run: |
+          gh workflow enable rellotge.yml
+          # Si l'entorn no fes esperar, això no pararia mai: en aquest cas, no es torna a engegar.
+          born=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          if [ $(( $(date +%s) - $(date -ud "$born" +%s) )) -lt 600 ]; then echo "L'entorn «rellotge» no fa esperar 15 minuts."; exit 1; fi
+          gh workflow run rellotge.yml
