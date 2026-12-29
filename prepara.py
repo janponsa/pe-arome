@@ -3,12 +3,15 @@
 Busca la passada més nova que estigui sencera; si encara no la tenim, baixa les variables del grup demanat per a cada
 membre i en desa un fitxer petit per variable. La clau de Météo-France es llegeix de PE_AROME_CLAU i no s'escriu enlloc.
 Ús: python prepara.py CARPETA [pluja | temperatura | llamps | boira | ratxes]
+    python prepara.py CARPETA passada   (només diu quina passada ja té totes les variables)
+Amb PASSADA=AAAAMMDDHH es baixa aquella: així tots els grups són de la mateixa.
 """
-import concurrent.futures, datetime as dt, gzip, json, os, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import concurrent.futures, datetime as dt, gzip, http.client, json, os, random, re, sys, threading, time, urllib.parse
 from pathlib import Path
 import eccodes, numpy as np
 
-BASE = 'https://public-api.meteofrance.fr/public/pearome/1.0/wcs/MF-NWP-HIGHRES-PEARO%03d-0025-FRANCE-WCS/GetCoverage?'
+HOST = 'public-api.meteofrance.fr'
+BASE = '/public/pearome/1.0/wcs/MF-NWP-HIGHRES-PEARO%03d-0025-FRANCE-WCS/GetCoverage?'
 GROUND, AIR = '__GROUND_OR_WATER_SURFACE___{}', '__SPECIFIC_HEIGHT_LEVEL_ABOVE_GROUND___{}'
 # De cada grup, els camps: nom, alçada, hores que resumeix cadascun i terminis que se'n demanen.
 MEMBERS, STEPS, HOURS = 25, list(range(3, 52, 3)), list(range(1, 52))
@@ -25,33 +28,57 @@ SOUTH, NORTH, WEST, EAST, STEP = 40.3, 43.1, 0.0, 3.5, 0.025
 NY, NX = 113, 141
 KEY = os.environ.get('PE_AROME_CLAU', '').strip()
 LIMIT = time.time() + 80 * 60
-refused = [0]
+refused, gate, own = [0], [0], threading.local()
+
+
+
+def reopening(text):
+    """Quan torna a obrir el servei. Compta les peticions per minut i, quan s'acaben, diu a quina hora n'hi torna a haver."""
+    now, found = time.time(), re.search(r'nextAccessTime.*?(\d\d):(\d\d):(\d\d)', text)
+    if not found:
+        return now + 60 - now % 60
+    hours, minutes, seconds = map(int, found.groups())
+    left = (hours * 3600 + minutes * 60 + seconds - now) % 86400
+    return now + (left if left < 600 else 1)
+
+
+def visit(path):
+    """Una petició. Cada fil manté oberta la seva connexió: obrir-ne una per camp costa uns 3 segons."""
+    if not getattr(own, 'line', None):
+        own.line = http.client.HTTPSConnection(HOST, timeout=40)
+    try:
+        own.line.request('GET', path, headers={'apikey': KEY})
+        reply = own.line.getresponse()
+        return reply.status, reply.read()
+    except (OSError, http.client.HTTPException):
+        own.line.close()
+        own.line = None
+        return 0, b''
 
 
 def ask(member, field, run, hour):
-    """Un camp, o None si encara no existeix. El servei diu que no sovint quan va carregat: es torna a provar."""
+    """Un camp, o None si encara no existeix. Si el servei ens frena, tots els fils esperen fins a l'hora que diu."""
     name, height = field[:2]
     query = [('service', 'WCS'), ('version', '2.0.1'), ('format', 'application/wmo-grib'),
              ('coverageId', name.format(f'{run:%Y-%m-%dT%H.%M.%SZ}')), ('subset', f'time({hour * 3600})'),
              ('subset', f'lat({SOUTH},{NORTH})'), ('subset', f'long({WEST:g},{EAST})')]
     if height:
         query.append(('subset', f'height({height})'))
-    request = urllib.request.Request(BASE % member + urllib.parse.urlencode(query), headers={'apikey': KEY})
-    wait = 1.5
+    path, wait = BASE % member + urllib.parse.urlencode(query), 1.5
     while time.time() < LIMIT:
-        try:
-            with urllib.request.urlopen(request, timeout=40) as reply:
-                data = reply.read()
-            if data[:4] == b'GRIB':
-                return data
-        except urllib.error.HTTPError as error:
-            if error.code in (400, 404):
-                return None
-            if error.code in (401, 403):
-                sys.exit(f'Météo-France no accepta la clau ({error.code}).')
+        if gate[0] > time.time():
+            time.sleep(gate[0] - time.time() + random.random())
+        status, data = visit(path)
+        if data[:4] == b'GRIB':
+            return data
+        if status in (400, 404):
+            return None
+        if status in (401, 403):
+            sys.exit(f'Météo-France no accepta la clau ({status}).')
+        if status == 429:
             refused[0] += 1
-        except OSError:
-            pass
+            gate[0] = max(gate[0], reopening(data.decode('utf8', 'replace')))
+            continue
         time.sleep(wait)
         wait = min(wait + .5, 8)
     raise TimeoutError('Météo-France no ha respost a temps')
@@ -128,12 +155,15 @@ def main():
     if not KEY:
         sys.exit('Falta la clau PE_AROME_CLAU.')
     out, group = Path(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else 'pluja'
+    if group == 'passada':
+        return print(f'{newest({name: field for fields in GROUPS.values() for name, field in fields.items()}):%Y%m%d%H}')
     wanted = GROUPS[group]
     out.mkdir(parents=True, exist_ok=True)
     index = out / 'ultima.json'
     before = json.loads(index.read_text()) if index.exists() else {}
     had = before.get('files', {})
-    run, start = newest(wanted), time.time()
+    asked, start = os.environ.get('PASSADA'), time.time()
+    run = dt.datetime.strptime(asked, '%Y%m%d%H').replace(tzinfo=dt.timezone.utc) if asked else newest(wanted)
     stamp, sample = f'{run:%Y%m%d%H}', {'ratxes': 'ratxa', 'boira': 'vis', 'pluja': 'p1h', 'temperatura': 't2m'}.get(group, group)
     if had.get(sample, '').startswith(stamp):
         return print(f'{group} {stamp}: ja la tenim.')
@@ -148,7 +178,7 @@ def main():
         raw[name][member, at] = values_of(data, run, hour, member, wanted[name][2], RANGE[name])
 
     jobs = [(name, member, at) for name, field in wanted.items() for at in range(len(field[3])) for member in range(MEMBERS)]
-    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+    with concurrent.futures.ThreadPoolExecutor(12) as pool:
         waiting = [pool.submit(fetch, job) for job in jobs]
         try:
             for count, one in enumerate(concurrent.futures.as_completed(waiting), 1):
