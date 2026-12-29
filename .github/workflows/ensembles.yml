@@ -1,0 +1,59 @@
+name: Prepara els mapes d'ensembles
+
+# Cada hora mira si hi ha una passada nova de l'EPS o del GEFS (n'hi ha dues al dia, 00 i 12 UTC). Si no, acaba de seguida.
+on:
+  schedule:
+    - cron: '22 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: ensembles
+  cancel-in-progress: false
+
+jobs:
+  prepara:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Recuperar el que ja tenim
+        run: |
+          git fetch --depth 1 origin ensembles && git worktree add --detach mapes FETCH_HEAD || mkdir mapes
+          rm -f mapes/.git
+      - name: Baixar, preparar i desar a la branca «ensembles»
+        # Per ordre: pluja i neu, situació general, ratxes i temperatures. Cada grup es publica així que està, sempre amb un sol desat.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          failed=0
+          for group in "pcp pressio" "neu z500" "ratxa t850" "tmin tmax"; do
+            cp mapes/ultima.json abans.json 2>/dev/null || echo '{}' > abans.json
+            pids=()
+            for model in eps gefs; do for name in $group; do
+              node ensembles/prepara.mjs mapes "$model" "$name" & pids+=($!)
+            done; done
+            for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+            [ -f mapes/ultima.json ] || continue
+            cmp -s mapes/ultima.json abans.json && continue
+            rm -rf mapes/.git
+            git -C mapes init -q -b ensembles
+            git -C mapes config user.name "github-actions[bot]"
+            git -C mapes config user.email "github-actions[bot]@users.noreply.github.com"
+            git -C mapes add .
+            git -C mapes commit -qm "Ensembles: $group"
+            git -C mapes push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" ensembles
+          done
+          exit $failed
+      - name: Que GitHub no aturi l'horari per falta de moviment
+        if: always()
+        run: gh workflow enable ensembles.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
