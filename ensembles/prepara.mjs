@@ -88,15 +88,16 @@ const all = (steps, ask) => pool(steps, 2, ask);
 // Què és cada variable d'un dia (de 0 a 24 h UTC). «from» és quantes hores fa de la passada quan comença el dia.
 const RECIPES = {
   eps: (run, from, name, grid) => {
-    const ask = (step, what) => EPS.fields(run, step, what, grid), late = from + 24 > 144;
+    const ask = (step, what) => EPS.fields(run, step, what, grid);
     const total = async what => { const [end, start] = await Promise.all([ask(from + 24, what), from ? ask(from, what) : null]); return end.map((field, m) => field.map((value, i) => Math.max(0, value - (start?.[m][i] ?? 0)) * 1000)); };
-    const span = late ? 6 : 3, every = hours => hours.filter(hour => hour % span === 0).map(hour => from + hour);
+    // Fins a +144 h hi ha un camp cada 3 hores i, després, cada 6. A les passades de les 12 el canvi cau al mig d'un dia.
+    const span = step => step > 144 ? 6 : 3, every = hours => hours.map(hour => from + hour).filter(step => step % span(step) === 0);
     return ({
       pcp: () => total('tp'), neu: () => total('sf'),
       // Fins a +90 h l'ECMWF només dona la ratxa de l'última hora de cada tres («10fg»); després, la de totes (la pàgina n'avisa).
       ratxa: async () => change(join(await all(every([3, 6, 9, 12, 15, 18, 21, 24]), step => ask(step, '10fg3|10fg')), high), value => value * 3.6),
-      tmax: async () => change(join(await all(every([12, 15, 18]), step => ask(step, 'mx2t' + span)), high), value => value - KELVIN),
-      tmin: async () => change(join(await all(every([3, 6, 9, 12]), step => ask(step, 'mn2t' + span)), low), value => value - KELVIN),
+      tmax: async () => change(join(await all(every([12, 15, 18]), step => ask(step, 'mx2t' + span(step))), high), value => value - KELVIN),
+      tmin: async () => change(join(await all(every([3, 6, 9, 12]), step => ask(step, 'mn2t' + span(step))), low), value => value - KELVIN),
       z500: async () => change(await ask(from + 12, 'gh@500'), value => value / 10), pressio: async () => change(await ask(from + 12, 'msl'), value => value / 100), t850: async () => change(await ask(from + 12, 't@850'), value => value - KELVIN),
     })[name]();
   },
